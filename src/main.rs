@@ -159,9 +159,11 @@ pub enum Event {
 
 async fn request_contacts(
     manager: &dyn SignalManager,
-    at: tokio::time::Instant,
+    next: &std::cell::Cell<tokio::time::Instant>,
 ) -> anyhow::Result<()> {
-    tokio::time::sleep_until(at).await;
+    tokio::time::sleep_until(next.get()).await;
+    // The stream can disconnect and cancel this request before it completes.
+    next.set(tokio::time::Instant::now() + CONTACT_SYNC_RETRY);
     tokio::time::timeout(
         Duration::from_secs(20),
         manager.clone_boxed().request_contacts(),
@@ -215,7 +217,7 @@ async fn run(
     let inner_tx = tx.clone();
     local_pool.spawn(move || async move {
         let mut backoff = Backoff::new();
-        let mut next = tokio::time::Instant::now() + CONTACT_SYNC_INTERVAL.saturating_sub(elapsed);
+        let next = std::cell::Cell::new(tokio::time::Instant::now() + CONTACT_SYNC_INTERVAL.saturating_sub(elapsed));
         loop {
             let mut messages = if !is_online().await {
                 tokio::time::sleep(std::time::Duration::from_secs(10)).await;
@@ -242,14 +244,14 @@ async fn run(
             };
 
             // Keep polling Presage while the primary device is being contacted.
-            let request = request_contacts(&*signal_manager, next);
+            let request = request_contacts(&*signal_manager, &next);
             tokio::pin!(request);
             loop {
                 let event = select! {
                     result = &mut request => {
                         let delay = if result.is_ok() { CONTACT_SYNC_INTERVAL } else { CONTACT_SYNC_RETRY };
-                        next = tokio::time::Instant::now() + delay;
-                        request.set(request_contacts(&*signal_manager, next));
+                        next.set(tokio::time::Instant::now() + delay);
+                        request.set(request_contacts(&*signal_manager, &next));
                         if result.is_err() {
                             warn!("failed to request contacts, scheduling retry");
                             continue;
@@ -261,8 +263,8 @@ async fn run(
                         Some(Received::Contacts { saved, .. }) => {
                             if saved.is_none() {
                                 warn!("incomplete contact sync, scheduling retry");
-                                next = tokio::time::Instant::now() + CONTACT_SYNC_RETRY;
-                                request.set(request_contacts(&*signal_manager, next));
+                                next.set(tokio::time::Instant::now() + CONTACT_SYNC_RETRY);
+                                request.set(request_contacts(&*signal_manager, &next));
                             }
                             Event::ContactsReceived(saved)
                         }
