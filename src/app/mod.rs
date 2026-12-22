@@ -159,6 +159,8 @@ impl App {
 
     pub fn get_input(&mut self) -> &mut Input {
         if self.select_channel.is_shown {
+            // Dropping the lookup also cancels it when editing or pasting over the query.
+            self.select_channel.lookup = Default::default();
             &mut self.select_channel.input
         } else {
             &mut self.input

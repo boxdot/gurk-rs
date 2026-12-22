@@ -9,9 +9,12 @@ use crokey::Combiner;
 use crossterm::event::{KeyCode, KeyEvent};
 use image::codecs::png::PngEncoder;
 use image::{ImageBuffer, ImageEncoder, Rgba};
+use presage::libsignal_service::protocol::Username;
 use presage::libsignal_service::sender::AttachmentSpec;
 use tracing::{error, info};
+use uuid::Uuid;
 
+use crate::channels::UsernameLookup;
 use crate::command::{
     Command, DirectionVertical, MoveAmountText, MoveAmountVisual, MoveDirection, Widget, WindowMode,
 };
@@ -69,6 +72,7 @@ impl App {
                 if !self.select_channel.is_shown {
                     self.select_channel.reset(&*self.storage);
                 }
+                self.select_channel.lookup = UsernameLookup::Idle;
                 self.select_channel.is_shown = !self.select_channel.is_shown;
             }
             Command::ToggleMultiline => {
@@ -143,21 +147,13 @@ impl App {
                             // input is empty
                             self.try_open_url_or_file();
                         }
-                    } else if self.select_channel.is_shown
-                        && let Some(channel_id) = self.select_channel.selected_channel_id().copied()
+                    } else if let Some(username) = self.select_channel.input.data.strip_prefix('@')
                     {
-                        self.select_channel.is_shown = false;
-                        let old = self.selected_channel_id();
-                        let idx = self
-                            .channels
-                            .items
-                            .iter()
-                            .position(|channel| channel.id == channel_id)
-                            .context("channel disappeared during channel select popup")?;
-                        self.channels.state.select(Some(idx));
-                        let new = self.selected_channel_id();
-                        self.swap_channel_draft(old, new);
-                        self.on_channel_changed();
+                        if !matches!(self.select_channel.lookup, UsernameLookup::Pending(_)) {
+                            self.select_channel.lookup = self.lookup_username(username);
+                        }
+                    } else if let Some(id) = self.select_channel.selected_channel_id().copied() {
+                        self.select_from_picker(id)?;
                     }
                 }
                 KeyCode::Esc if !self.reset_editing() => {
@@ -172,6 +168,64 @@ impl App {
                 _ => {}
             }
         }
+        Ok(())
+    }
+
+    fn lookup_username(&self, username: &str) -> UsernameLookup {
+        if Username::new(username).is_err() {
+            return UsernameLookup::Invalid;
+        }
+        let username = username.to_owned();
+        let mut manager = self.signal_manager.clone_boxed();
+        UsernameLookup::Pending(Box::pin(async move {
+            let timeout = std::time::Duration::from_secs(20);
+            tokio::time::timeout(timeout, manager.lookup_username(&username)).await?
+        }))
+    }
+
+    pub async fn wait_for_username(&mut self) -> anyhow::Result<Option<Uuid>> {
+        match &mut self.select_channel.lookup {
+            UsernameLookup::Pending(lookup) => lookup.await,
+            _ => std::future::pending().await,
+        }
+    }
+
+    pub async fn finish_username_lookup(
+        &mut self,
+        result: anyhow::Result<Option<Uuid>>,
+    ) -> anyhow::Result<()> {
+        self.select_channel.lookup = match result {
+            Ok(Some(id)) if !id.is_nil() && !id.is_max() => {
+                let channel = ChannelId::User(id);
+                if self.channel(channel).is_none() {
+                    // A username can be reassigned. Never store it as a contact name.
+                    let name = self.name_by_id_cached(id);
+                    self.ensure_contact_channel_exists(id, &name).await;
+                }
+                self.select_from_picker(channel)?;
+                UsernameLookup::Idle
+            }
+            Ok(None) => UsernameLookup::NotFound,
+            _ => UsernameLookup::Failed,
+        };
+        Ok(())
+    }
+
+    fn select_from_picker(&mut self, channel: ChannelId) -> anyhow::Result<()> {
+        let idx = self
+            .channels
+            .items
+            .iter()
+            .position(|c| c.id == channel)
+            .context("channel disappeared during channel select popup")?;
+        self.select_channel.is_shown = false;
+        let old = self.selected_channel_id();
+        if old != Some(channel) {
+            self.reset_editing();
+        }
+        self.channels.state.select(Some(idx));
+        self.swap_channel_draft(old, Some(channel));
+        self.on_channel_changed();
         Ok(())
     }
 

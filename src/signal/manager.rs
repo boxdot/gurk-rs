@@ -26,6 +26,8 @@ pub trait SignalManager {
 
     fn user_id(&self) -> Uuid;
 
+    async fn lookup_username(&mut self, username: &str) -> anyhow::Result<Option<Uuid>>;
+
     async fn resolve_group(
         &mut self,
         master_key_bytes: GroupMasterKeyBytes,
