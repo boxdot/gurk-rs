@@ -39,9 +39,12 @@ impl ItemData {
 }
 
 impl SelectChannel {
+    pub fn is_phone_query(&self) -> bool {
+        cfg!(feature = "phone-lookup") && self.input.data.trim_start().starts_with('+')
+    }
+
     pub fn is_lookup(&self) -> bool {
-        self.input.data.starts_with('@')
-            || (cfg!(feature = "phone-lookup") && self.input.data.starts_with('+'))
+        self.input.data.starts_with('@') || self.is_phone_query()
     }
 
     pub fn reset(&mut self, storage: &dyn Storage) {

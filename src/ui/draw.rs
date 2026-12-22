@@ -107,7 +107,7 @@ fn draw_select_channel_popup(f: &mut Frame, select_channel: &mut SelectChannel) 
         .block(Block::default().borders(Borders::ALL))
         .highlight_style(Style::default().reversed());
     if select_channel.is_lookup() {
-        let phone = select_channel.input.data.starts_with('+');
+        let phone = select_channel.is_phone_query();
         let hint = match select_channel.lookup {
             RecipientLookup::Idle if phone => "Enter: look up phone number",
             RecipientLookup::Idle => "Enter: look up @name.42",
