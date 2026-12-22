@@ -37,14 +37,11 @@ impl Channel {
         if let Some(channel) = existing {
             let rename =
                 is_placeholder_name(uuid, &channel.name) && !is_placeholder_name(uuid, name);
-            if !rename && (timer.is_none() || channel.expire_timer.is_some()) {
+            if !rename {
                 return None;
             }
             let mut channel = channel.clone();
-            if rename {
-                channel.name = name.to_owned();
-            }
-            channel.expire_timer = channel.expire_timer.or(timer);
+            channel.name = name.to_owned();
             return Some(channel);
         }
         if name.is_empty() || Uuid::parse_str(name) == Ok(uuid) {
