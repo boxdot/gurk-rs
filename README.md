@@ -118,6 +118,9 @@ libraries that are not available on crates.io.
   * `ctrl+k / Down` Select next channel.
   * `ctrl+p` Open / close channel selection popup.
   * `alt+m` Toggle mute for the selected channel (silences notifications; muted channels are marked with `[M]`).
+* Signal usernames
+  * In `ctrl+p`, enter an exact username such as `@name.42` and press `enter` to look it up.
+    `esc` cancels. Opening a chat sends no message and does not save the username.
 * Clipboard
   * `alt+y` Copy selected message to clipboard.
 * Help menu

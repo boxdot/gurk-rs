@@ -69,6 +69,14 @@ impl SignalManager for PresageManager {
         self.manager.registration_data().service_ids.aci
     }
 
+    async fn lookup_username(&mut self, username: &str) -> anyhow::Result<Option<Uuid>> {
+        Ok(self
+            .manager
+            .lookup_username(username)
+            .await?
+            .map(Uuid::from))
+    }
+
     async fn resolve_group(
         &mut self,
         master_key_bytes: GroupMasterKeyBytes,

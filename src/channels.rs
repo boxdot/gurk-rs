@@ -1,14 +1,26 @@
 use std::cmp::Reverse;
 
 use ratatui::widgets::ListState;
+use uuid::Uuid;
 
 use crate::data::ChannelId;
 use crate::input::Input;
 use crate::storage::Storage;
 
 #[derive(Default)]
+pub(crate) enum UsernameLookup {
+    #[default]
+    Idle,
+    Pending(std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Option<Uuid>>>>>),
+    Invalid,
+    NotFound,
+    Failed,
+}
+
+#[derive(Default)]
 pub(crate) struct SelectChannel {
     pub is_shown: bool,
+    pub lookup: UsernameLookup,
     pub input: Input,
     pub state: ListState,
     items: Vec<ItemData>,

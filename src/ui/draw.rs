@@ -21,7 +21,7 @@ use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
 use crate::app::App;
-use crate::channels::SelectChannel;
+use crate::channels::{SelectChannel, UsernameLookup};
 use crate::command::{Command, WindowMode};
 use crate::cursor::Cursor;
 use crate::data::{AssociatedValue, Message};
@@ -106,7 +106,18 @@ fn draw_select_channel_popup(f: &mut Frame, select_channel: &mut SelectChannel) 
     let list = List::new(items)
         .block(Block::default().borders(Borders::ALL))
         .highlight_style(Style::default().reversed());
-    f.render_stateful_widget(list, chunks[1], &mut select_channel.state);
+    if select_channel.input.data.starts_with('@') {
+        let hint = match select_channel.lookup {
+            UsernameLookup::Idle => "Enter: look up @name.42",
+            UsernameLookup::Pending(_) => "Looking up username… Esc to cancel",
+            UsernameLookup::Invalid => "Invalid username. Use @name.42",
+            UsernameLookup::NotFound => "Username not found",
+            UsernameLookup::Failed => "Lookup failed. Press Enter to retry",
+        };
+        f.render_widget(Paragraph::new(hint), chunks[1]);
+    } else {
+        f.render_stateful_widget(list, chunks[1], &mut select_channel.state);
+    }
 }
 
 fn draw_channels(f: &mut Frame, app: &mut App, area: Rect) {
