@@ -126,7 +126,8 @@ the number as a contact name.
   * `alt+Down / alt+j / PgDown` Select next message.
   * `ctrl+j / Up` Select previous channel.
   * `ctrl+k / Down` Select next channel.
-  * `ctrl+p` Open / close channel selection popup.
+  * `ctrl+p` Search chats and contacts. `[contact]` marks a direct chat with no local messages.
+    Press `enter` to open it without sending a message.
   * `alt+m` Toggle mute for the selected channel (silences notifications; muted channels are marked with `[M]`).
 * Signal usernames
   * In `ctrl+p`, enter an exact username such as `@name.42` and press `enter` to look it up.
