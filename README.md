@@ -79,6 +79,10 @@ On the first run, it will open a QR code in your favorite image viewer, such tha
 client as a new device. This will also create a configuration file at the default [config
 location][config-location]. For the configuration directives, see [`src/config.rs`].
 
+Gurk requests contacts from your phone once a day while connected. To request them
+on startup regardless of the last request, run `gurk --sync-contacts`. Named contacts
+appear in the chat list without restarting Gurk.
+
 Note: The binary cannot be published on crates.io, because it depends on several official Signal
 libraries that are not available on crates.io.
 

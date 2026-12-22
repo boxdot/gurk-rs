@@ -2,11 +2,11 @@ use std::pin::Pin;
 use std::{cell::RefCell, rc::Rc};
 
 use async_trait::async_trait;
-use presage::libsignal_service::content::Content;
 use presage::libsignal_service::prelude::AttachmentIdentifier;
 use presage::libsignal_service::sender::AttachmentSpec;
 use presage::model::contacts::Contact;
 use presage::model::groups::Group;
+use presage::model::messages::Received;
 use presage::proto::AttachmentPointer;
 use presage::proto::data_message::Quote;
 use tokio::sync::oneshot;
@@ -147,9 +147,11 @@ impl SignalManager for SignalManagerMock {
         None
     }
 
-    async fn receive_messages(
-        &mut self,
-    ) -> anyhow::Result<Pin<Box<dyn Stream<Item = Box<Content>>>>> {
+    async fn request_contacts(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    async fn receive_messages(&mut self) -> anyhow::Result<Pin<Box<dyn Stream<Item = Received>>>> {
         Ok(Box::pin(tokio_stream::empty()))
     }
 

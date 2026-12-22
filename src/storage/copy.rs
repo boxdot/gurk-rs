@@ -6,34 +6,12 @@ use crate::signal::SignalManager;
 
 use super::Storage;
 
-/// Copies contacts and groups from the signal manager into the storages
-///
-/// If contact/group is not in the storage, a new one is created. Group channels are updated,
-/// existing contacts are skipped. Contacts with empty name are also skipped.
-///
-/// Note: At the moment, there is no group sync implemented in presage, so only contacts are
-/// synced fully.
+/// Import named contacts, replace placeholder names and update group channels.
 pub async fn sync_from_signal(manager: &dyn SignalManager, storage: &mut dyn Storage) {
     for contact in manager.contacts().await {
-        if contact.name.is_empty() {
-            // not sure what to do with contacts without a name
-            continue;
-        }
-        let channel_id = contact.uuid.into();
-        if storage.channel(channel_id).is_none() {
-            debug!(
-                name =% contact.name,
-                "storing new contact from signal manager"
-            );
-            storage.store_channel(&Channel {
-                id: channel_id,
-                name: contact.name.trim().to_owned(),
-                group_data: None,
-                unread_messages: 0,
-                muted: false,
-                typing: TypingSet::new(false),
-                expire_timer: None,
-            });
+        let existing = storage.channel(contact.uuid.into());
+        if let Some(channel) = Channel::synced_contact(&contact, existing.as_ref()) {
+            storage.store_channel(&channel);
         }
     }
 

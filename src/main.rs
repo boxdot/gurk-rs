@@ -19,7 +19,7 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use gurk::signal::LocalPool;
+use gurk::signal::{LocalPool, SignalManager};
 use gurk::{app::App, config::Config};
 use gurk::{backoff::Backoff, passphrase::Passphrase};
 use gurk::{
@@ -28,6 +28,7 @@ use gurk::{
 };
 use gurk::{signal, ui};
 use presage::libsignal_service::content::Content;
+use presage::model::messages::Received;
 use ratatui::{
     Terminal,
     backend::{Backend, ClearType, CrosstermBackend},
@@ -36,7 +37,10 @@ use tokio::{runtime, select};
 use tokio_stream::StreamExt;
 use tracing::{debug, error, info, warn};
 use url::Url;
+use uuid::Uuid;
 
+const CONTACT_SYNC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const CONTACT_SYNC_RETRY: Duration = Duration::from_secs(15 * 60);
 const TARGET_FPS: u64 = 144;
 const RECEIPT_TICK_PERIOD: u64 = 144;
 const FRAME_BUDGET: Duration = Duration::from_millis(1000 / TARGET_FPS);
@@ -52,6 +56,9 @@ struct Args {
     /// Relinks the device (helpful when device was unlinked)
     #[arg(long)]
     relink: bool,
+    /// Request contacts from the phone even if recently requested
+    #[arg(long)]
+    sync_contacts: bool,
     /// Passphrase to use for encrypting the database
     ///
     /// When omitted, passphrase is read from the config file, passphrase_command, and if missing, prompted for.
@@ -125,7 +132,7 @@ fn main() -> anyhow::Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()?;
-    runtime.block_on(run(config, passphrase, args.relink))
+    runtime.block_on(run(config, passphrase, args.relink, args.sync_contacts))
 }
 
 async fn is_online() -> bool {
@@ -144,12 +151,30 @@ pub enum Event {
     Message(Box<Content>),
     Resize { cols: u16, rows: u16 },
     Quit(Option<anyhow::Error>),
-    ContactSynced(DateTime<Utc>),
+    ContactsRequested(DateTime<Utc>),
+    ContactsReceived(Option<Vec<Uuid>>),
     Tick,
     AppEvent(gurk::event::Event),
 }
 
-async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Result<()> {
+async fn request_contacts(
+    manager: &dyn SignalManager,
+    at: tokio::time::Instant,
+) -> anyhow::Result<()> {
+    tokio::time::sleep_until(at).await;
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        manager.clone_boxed().request_contacts(),
+    )
+    .await?
+}
+
+async fn run(
+    config: Config,
+    passphrase: Passphrase,
+    relink: bool,
+    sync_contacts: bool,
+) -> anyhow::Result<()> {
     fs::create_dir_all(&config.data_dir).context("could not create data dir")?;
     let local_pool = LocalPool::new();
 
@@ -180,9 +205,17 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
     app.populate_names_cache().await;
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Event>(100);
+    let elapsed = app
+        .storage
+        .metadata()
+        .contacts_sync_request_at
+        .filter(|_| !sync_contacts && !relink)
+        .and_then(|at| (Utc::now() - at).to_std().ok())
+        .unwrap_or(CONTACT_SYNC_INTERVAL);
     let inner_tx = tx.clone();
     local_pool.spawn(move || async move {
         let mut backoff = Backoff::new();
+        let mut next = tokio::time::Instant::now() + CONTACT_SYNC_INTERVAL.saturating_sub(elapsed);
         loop {
             let mut messages = if !is_online().await {
                 tokio::time::sleep(std::time::Duration::from_secs(10)).await;
@@ -208,12 +241,45 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
                 }
             };
 
-            while let Some(message) = messages.next().await {
-                backoff.reset();
-                inner_tx
-                    .send(Event::Message(message))
-                    .await
-                    .expect("logic error: events channel closed")
+            // Keep polling Presage while the primary device is being contacted.
+            let request = request_contacts(&*signal_manager, next);
+            tokio::pin!(request);
+            loop {
+                let event = select! {
+                    result = &mut request => {
+                        let delay = if result.is_ok() { CONTACT_SYNC_INTERVAL } else { CONTACT_SYNC_RETRY };
+                        next = tokio::time::Instant::now() + delay;
+                        request.set(request_contacts(&*signal_manager, next));
+                        if result.is_err() {
+                            warn!("failed to request contacts, scheduling retry");
+                            continue;
+                        }
+                        Event::ContactsRequested(Utc::now())
+                    }
+                    received = messages.next() => match received {
+                        Some(Received::Content(content)) => Event::Message(content),
+                        Some(Received::Contacts { saved, .. }) => {
+                            if saved.is_none() {
+                                warn!("incomplete contact sync, scheduling retry");
+                                next = tokio::time::Instant::now() + CONTACT_SYNC_RETRY;
+                                request.set(request_contacts(&*signal_manager, next));
+                            }
+                            Event::ContactsReceived(saved)
+                        }
+                        Some(Received::QueueEmpty) => continue,
+                        Some(Received::DecryptionError(service_id)) => {
+                            error!(?service_id, "Received decryption error");
+                            continue;
+                        }
+                        None => break,
+                    }
+                };
+                if !matches!(event, Event::ContactsRequested(_)) {
+                    backoff.reset();
+                }
+                if inner_tx.send(event).await.is_err() {
+                    return;
+                }
             }
 
             let after = backoff.get();
@@ -411,11 +477,19 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
                 };
                 break;
             }
-            Some(Event::ContactSynced(at)) => {
+            Some(Event::ContactsReceived(saved)) => {
+                if saved.is_none() {
+                    let mut metadata = app.storage.metadata();
+                    metadata.contacts_sync_request_at = None;
+                    app.storage.store_metadata(&metadata);
+                }
+                app.refresh_contacts(saved).await;
+            }
+            Some(Event::ContactsRequested(at)) => {
                 let mut metadata = app.storage.metadata();
                 metadata.contacts_sync_request_at.replace(at);
                 app.storage.store_metadata(&metadata);
-                info!(%at, "synced contacts");
+                info!(%at, "requested contacts");
             }
             Some(Event::AppEvent(event)) => {
                 if let Err(error) = app.handle_event(event) {
