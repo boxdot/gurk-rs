@@ -8,7 +8,7 @@ use crate::input::Input;
 use crate::storage::Storage;
 
 #[derive(Default)]
-pub(crate) enum UsernameLookup {
+pub(crate) enum RecipientLookup {
     #[default]
     Idle,
     Pending(std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Option<Uuid>>>>>),
@@ -20,7 +20,7 @@ pub(crate) enum UsernameLookup {
 #[derive(Default)]
 pub(crate) struct SelectChannel {
     pub is_shown: bool,
-    pub lookup: UsernameLookup,
+    pub lookup: RecipientLookup,
     pub input: Input,
     pub state: ListState,
     items: Vec<ItemData>,
@@ -33,6 +33,11 @@ pub(crate) struct ItemData {
 }
 
 impl SelectChannel {
+    pub fn is_lookup(&self) -> bool {
+        self.input.data.starts_with('@')
+            || (cfg!(feature = "phone-lookup") && self.input.data.starts_with('+'))
+    }
+
     pub fn reset(&mut self, storage: &dyn Storage) {
         self.input.take();
         self.state = Default::default();

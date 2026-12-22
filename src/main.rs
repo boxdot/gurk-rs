@@ -334,8 +334,8 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
         let event = select! {
             v = rx.recv() => v,
             v = app_events.recv() => v.map(Event::AppEvent),
-            result = app.wait_for_username() => {
-                app.finish_username_lookup(result).await?;
+            result = app.wait_for_recipient() => {
+                app.finish_recipient_lookup(result).await?;
                 Some(Event::Redraw)
             }
         };

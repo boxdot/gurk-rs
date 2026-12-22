@@ -46,7 +46,7 @@ impl SignalManager for SignalManagerMock {
         self.user_id
     }
 
-    async fn lookup_username(&mut self, _: &str) -> anyhow::Result<Option<Uuid>> {
+    async fn lookup_recipient(&mut self, _: super::Recipient) -> anyhow::Result<Option<Uuid>> {
         Ok(None)
     }
 

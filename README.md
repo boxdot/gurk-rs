@@ -82,6 +82,16 @@ location][config-location]. For the configuration directives, see [`src/config.r
 Note: The binary cannot be published on crates.io, because it depends on several official Signal
 libraries that are not available on crates.io.
 
+## Phone number lookup (optional)
+
+Build with `cargo build --release --features phone-lookup` to enable Signal contact
+discovery. This also requires CMake, a C++ compiler, Perl and libclang.
+
+Press `ctrl+p`, enter one international number such as `+12025550123` (no spaces
+or punctuation), then press `enter`. If the number isn't discoverable, try the
+person's Signal username instead. Opening a chat doesn't send a message or save
+the number as a contact name.
+
 ## Chat
 
 [![chat-qr](chat-qr.png)][chat-link]

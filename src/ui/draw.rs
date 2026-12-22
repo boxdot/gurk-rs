@@ -21,7 +21,7 @@ use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
 use crate::app::App;
-use crate::channels::{SelectChannel, UsernameLookup};
+use crate::channels::{RecipientLookup, SelectChannel};
 use crate::command::{Command, WindowMode};
 use crate::cursor::Cursor;
 use crate::data::{AssociatedValue, Message};
@@ -106,13 +106,17 @@ fn draw_select_channel_popup(f: &mut Frame, select_channel: &mut SelectChannel) 
     let list = List::new(items)
         .block(Block::default().borders(Borders::ALL))
         .highlight_style(Style::default().reversed());
-    if select_channel.input.data.starts_with('@') {
+    if select_channel.is_lookup() {
+        let phone = select_channel.input.data.starts_with('+');
         let hint = match select_channel.lookup {
-            UsernameLookup::Idle => "Enter: look up @name.42",
-            UsernameLookup::Pending(_) => "Looking up username… Esc to cancel",
-            UsernameLookup::Invalid => "Invalid username. Use @name.42",
-            UsernameLookup::NotFound => "Username not found",
-            UsernameLookup::Failed => "Lookup failed. Press Enter to retry",
+            RecipientLookup::Idle if phone => "Enter: look up phone number",
+            RecipientLookup::Idle => "Enter: look up @name.42",
+            RecipientLookup::Pending(_) => "Looking up… Esc to cancel",
+            RecipientLookup::Invalid if phone => "Use + and country code, digits only",
+            RecipientLookup::Invalid => "Invalid username. Use @name.42",
+            RecipientLookup::NotFound if phone => "Number not discoverable. Try a username.",
+            RecipientLookup::NotFound => "Username not found",
+            RecipientLookup::Failed => "Lookup failed. Press Enter to retry",
         };
         f.render_widget(Paragraph::new(hint), chunks[1]);
     } else {

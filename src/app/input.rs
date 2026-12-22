@@ -9,16 +9,16 @@ use crokey::Combiner;
 use crossterm::event::{KeyCode, KeyEvent};
 use image::codecs::png::PngEncoder;
 use image::{ImageBuffer, ImageEncoder, Rgba};
-use presage::libsignal_service::protocol::Username;
 use presage::libsignal_service::sender::AttachmentSpec;
 use tracing::{error, info};
 use uuid::Uuid;
 
-use crate::channels::UsernameLookup;
+use crate::channels::RecipientLookup;
 use crate::command::{
     Command, DirectionVertical, MoveAmountText, MoveAmountVisual, MoveDirection, Widget, WindowMode,
 };
 use crate::data::{ChannelId, Message};
+use crate::signal::Recipient;
 use crate::storage::MessageId;
 use crate::util::{ATTACHMENT_REGEX, URL_REGEX};
 
@@ -72,7 +72,7 @@ impl App {
                 if !self.select_channel.is_shown {
                     self.select_channel.reset(&*self.storage);
                 }
-                self.select_channel.lookup = UsernameLookup::Idle;
+                self.select_channel.lookup = RecipientLookup::Idle;
                 self.select_channel.is_shown = !self.select_channel.is_shown;
             }
             Command::ToggleMultiline => {
@@ -147,10 +147,9 @@ impl App {
                             // input is empty
                             self.try_open_url_or_file();
                         }
-                    } else if let Some(username) = self.select_channel.input.data.strip_prefix('@')
-                    {
-                        if !matches!(self.select_channel.lookup, UsernameLookup::Pending(_)) {
-                            self.select_channel.lookup = self.lookup_username(username);
+                    } else if self.select_channel.is_lookup() {
+                        if !matches!(self.select_channel.lookup, RecipientLookup::Pending(_)) {
+                            self.select_channel.lookup = self.lookup_recipient();
                         }
                     } else if let Some(id) = self.select_channel.selected_channel_id().copied() {
                         self.select_from_picker(id)?;
@@ -171,26 +170,25 @@ impl App {
         Ok(())
     }
 
-    fn lookup_username(&self, username: &str) -> UsernameLookup {
-        if Username::new(username).is_err() {
-            return UsernameLookup::Invalid;
-        }
-        let username = username.to_owned();
+    fn lookup_recipient(&self) -> RecipientLookup {
+        let Some(recipient) = Recipient::parse(&self.select_channel.input.data) else {
+            return RecipientLookup::Invalid;
+        };
         let mut manager = self.signal_manager.clone_boxed();
-        UsernameLookup::Pending(Box::pin(async move {
+        RecipientLookup::Pending(Box::pin(async move {
             let timeout = std::time::Duration::from_secs(20);
-            tokio::time::timeout(timeout, manager.lookup_username(&username)).await?
+            tokio::time::timeout(timeout, manager.lookup_recipient(recipient)).await?
         }))
     }
 
-    pub async fn wait_for_username(&mut self) -> anyhow::Result<Option<Uuid>> {
+    pub async fn wait_for_recipient(&mut self) -> anyhow::Result<Option<Uuid>> {
         match &mut self.select_channel.lookup {
-            UsernameLookup::Pending(lookup) => lookup.await,
+            RecipientLookup::Pending(lookup) => lookup.await,
             _ => std::future::pending().await,
         }
     }
 
-    pub async fn finish_username_lookup(
+    pub async fn finish_recipient_lookup(
         &mut self,
         result: anyhow::Result<Option<Uuid>>,
     ) -> anyhow::Result<()> {
@@ -198,15 +196,15 @@ impl App {
             Ok(Some(id)) if !id.is_nil() && !id.is_max() => {
                 let channel = ChannelId::User(id);
                 if self.channel(channel).is_none() {
-                    // A username can be reassigned. Never store it as a contact name.
+                    // Usernames and phone numbers can be reassigned.
                     let name = self.name_by_id_cached(id);
                     self.ensure_contact_channel_exists(id, &name).await;
                 }
                 self.select_from_picker(channel)?;
-                UsernameLookup::Idle
+                RecipientLookup::Idle
             }
-            Ok(None) => UsernameLookup::NotFound,
-            _ => UsernameLookup::Failed,
+            Ok(None) => RecipientLookup::NotFound,
+            _ => RecipientLookup::Failed,
         };
         Ok(())
     }

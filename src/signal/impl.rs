@@ -31,8 +31,8 @@ use crate::receipt::Receipt;
 use crate::util::utc_now_timestamp_msec;
 
 use super::{
-    Attachment, GroupMasterKeyBytes, LocalPool, ProfileKeyBytes, ResolvedGroup, SignalManager,
-    attachment,
+    Attachment, GroupMasterKeyBytes, LocalPool, ProfileKeyBytes, Recipient, ResolvedGroup,
+    SignalManager, attachment,
 };
 
 pub(super) struct PresageManager {
@@ -69,12 +69,26 @@ impl SignalManager for PresageManager {
         self.manager.registration_data().service_ids.aci
     }
 
-    async fn lookup_username(&mut self, username: &str) -> anyhow::Result<Option<Uuid>> {
-        Ok(self
-            .manager
-            .lookup_username(username)
-            .await?
-            .map(Uuid::from))
+    async fn lookup_recipient(&mut self, recipient: Recipient) -> anyhow::Result<Option<Uuid>> {
+        let aci = match recipient {
+            Recipient::Username(name) => self.manager.lookup_username(&name).await?,
+            #[cfg(feature = "phone-lookup")]
+            Recipient::Phone(number) => {
+                let results = self
+                    .manager
+                    .discover_contacts_by_phone_number([&number])
+                    .await?;
+                match results.as_slice() {
+                    [] => None,
+                    [(returned, service_id)] if returned == &number => match service_id {
+                        Some(ServiceId::Aci(aci)) => Some(*aci),
+                        Some(ServiceId::Pni(_)) | None => None,
+                    },
+                    _ => anyhow::bail!("unexpected contact discovery response"),
+                }
+            }
+        };
+        Ok(aci.map(Uuid::from))
     }
 
     async fn resolve_group(
