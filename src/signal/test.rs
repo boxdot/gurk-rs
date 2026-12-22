@@ -46,6 +46,10 @@ impl SignalManager for SignalManagerMock {
         self.user_id
     }
 
+    async fn lookup_recipient(&mut self, _: super::Recipient) -> anyhow::Result<Option<Uuid>> {
+        Ok(None)
+    }
+
     async fn resolve_group(
         &mut self,
         master_key_bytes: super::GroupMasterKeyBytes,

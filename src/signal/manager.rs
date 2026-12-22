@@ -26,6 +26,8 @@ pub trait SignalManager {
 
     fn user_id(&self) -> Uuid;
 
+    async fn lookup_recipient(&mut self, recipient: Recipient) -> anyhow::Result<Option<Uuid>>;
+
     async fn resolve_group(
         &mut self,
         master_key_bytes: GroupMasterKeyBytes,
@@ -71,6 +73,34 @@ pub trait SignalManager {
 
     async fn contacts(&self) -> Box<dyn Iterator<Item = Contact>>;
     async fn groups(&self) -> Box<dyn Iterator<Item = (GroupMasterKeyBytes, Group)>>;
+}
+
+pub enum Recipient {
+    Username(String),
+    #[cfg(feature = "phone-lookup")]
+    Phone(phonenumber::PhoneNumber),
+}
+
+impl Recipient {
+    pub(crate) fn parse(input: &str) -> Option<Self> {
+        if let Some(name) = input.strip_prefix('@') {
+            presage::libsignal_service::protocol::Username::new(name).ok()?;
+            return Some(Self::Username(name.to_owned()));
+        }
+        #[cfg(feature = "phone-lookup")]
+        if let Some(digits) = input.strip_prefix('+') {
+            const E164_MAX_DIGITS: usize = 15;
+            if digits.len() > E164_MAX_DIGITS || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            // The parser accepts and normalizes non-canonical input. Require an exact match.
+            let phone = phonenumber::parse(None, input).ok()?;
+            if phone.is_valid() && phone.to_string() == input {
+                return Some(Self::Phone(phone));
+            }
+        }
+        None
+    }
 }
 
 pub struct ResolvedGroup {

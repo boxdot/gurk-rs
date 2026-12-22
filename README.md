@@ -82,6 +82,16 @@ location][config-location]. For the configuration directives, see [`src/config.r
 Note: The binary cannot be published on crates.io, because it depends on several official Signal
 libraries that are not available on crates.io.
 
+## Phone number lookup (optional)
+
+Build with `cargo build --release --features phone-lookup` to enable Signal contact
+discovery. This also requires CMake, a C++ compiler, Perl and libclang.
+
+Press `ctrl+p`, enter one international number such as `+12025550123` (no spaces
+or punctuation), then press `enter`. If the number isn't discoverable, try the
+person's Signal username instead. Opening a chat doesn't send a message or save
+the number as a contact name.
+
 ## Chat
 
 [![chat-qr](chat-qr.png)][chat-link]
@@ -116,8 +126,12 @@ libraries that are not available on crates.io.
   * `alt+Down / alt+j / PgDown` Select next message.
   * `ctrl+j / Up` Select previous channel.
   * `ctrl+k / Down` Select next channel.
-  * `ctrl+p` Open / close channel selection popup.
+  * `ctrl+p` Search chats and contacts. `[contact]` marks a direct chat with no local messages.
+    Press `enter` to open it without sending a message.
   * `alt+m` Toggle mute for the selected channel (silences notifications; muted channels are marked with `[M]`).
+* Signal usernames
+  * In `ctrl+p`, enter an exact username such as `@name.42` and press `enter` to look it up.
+    `esc` cancels. Opening a chat sends no message and does not save the username.
 * Clipboard
   * `alt+y` Copy selected message to clipboard.
 * Help menu

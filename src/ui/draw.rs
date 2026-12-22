@@ -21,7 +21,7 @@ use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
 use crate::app::App;
-use crate::channels::SelectChannel;
+use crate::channels::{RecipientLookup, SelectChannel};
 use crate::command::{Command, WindowMode};
 use crate::cursor::Cursor;
 use crate::data::{AssociatedValue, Message};
@@ -85,7 +85,7 @@ fn draw_select_channel_popup(f: &mut Frame, select_channel: &mut SelectChannel) 
     let input = Paragraph::new(Text::from(select_channel.input.data.clone())).block(
         Block::default()
             .borders(Borders::ALL)
-            .title("Select channel"),
+            .title("Search chats and contacts"),
     );
     f.render_widget(input, chunks[0]);
     let cursor = &select_channel.input.cursor;
@@ -93,20 +93,35 @@ fn draw_select_channel_popup(f: &mut Frame, select_channel: &mut SelectChannel) 
         chunks[0].x + cursor.col as u16 + 1,
         chunks[0].y + cursor.line as u16 + 1,
     ));
-    let items: Vec<_> = select_channel.filtered_names().map(ListItem::new).collect();
-    match select_channel.state.selected() {
-        Some(idx) if items.len() <= idx => {
-            select_channel.state.select(items.len().checked_sub(1));
-        }
-        None if !items.is_empty() => {
-            select_channel.state.select(Some(0));
-        }
-        _ => (),
-    }
+    let items: Vec<_> = select_channel
+        .filtered_items()
+        .map(|item| {
+            if item.is_contact_without_messages() {
+                ListItem::new(format!("{} [contact]", item.name))
+            } else {
+                ListItem::new(item.name.clone())
+            }
+        })
+        .collect();
     let list = List::new(items)
         .block(Block::default().borders(Borders::ALL))
         .highlight_style(Style::default().reversed());
-    f.render_stateful_widget(list, chunks[1], &mut select_channel.state);
+    if select_channel.is_lookup() {
+        let phone = select_channel.is_phone_query();
+        let hint = match select_channel.lookup {
+            RecipientLookup::Idle if phone => "Enter: look up phone number",
+            RecipientLookup::Idle => "Enter: look up @name.42",
+            RecipientLookup::Pending(_) => "Looking up… Esc to cancel",
+            RecipientLookup::Invalid if phone => "Use + and country code, digits only",
+            RecipientLookup::Invalid => "Invalid username. Use @name.42",
+            RecipientLookup::NotFound if phone => "Number not discoverable. Try a username.",
+            RecipientLookup::NotFound => "Username not found",
+            RecipientLookup::Failed => "Lookup failed. Press Enter to retry",
+        };
+        f.render_widget(Paragraph::new(hint), chunks[1]);
+    } else {
+        f.render_stateful_widget(list, chunks[1], &mut select_channel.state);
+    }
 }
 
 fn draw_channels(f: &mut Frame, app: &mut App, area: Rect) {

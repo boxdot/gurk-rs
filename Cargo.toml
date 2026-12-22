@@ -34,6 +34,7 @@ lto = "thin"
 debug = true
 
 [features]
+phone-lookup = ["presage/cdsi"]
 dev = ["prost", "base64", "serde_json"]
 
 [dependencies]
