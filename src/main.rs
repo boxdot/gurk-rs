@@ -32,9 +32,10 @@ use ratatui::{
     Terminal,
     backend::{Backend, ClearType, CrosstermBackend},
 };
-use tokio::{runtime, select};
+use ratatui_image::picker::Picker;
+use tokio::{runtime, select, task::spawn_blocking};
 use tokio_stream::StreamExt;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 use url::Url;
 
 const TARGET_FPS: u64 = 144;
@@ -237,38 +238,23 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
     // times out.
     terminal.clear()?;
 
-    // Detect the terminal graphics protocol from environment variables.
+    // Detect the terminal graphics protocol; this also reads the reply from stdin, so it must happen
+    // before spawning the event reader. The query blocks for up to 2s, so it runs off the runtime.
     //
-    // We avoid from_query_stdio() because it's unreliable: it can timeout, leak escape
-    // sequences to the shell, or return protocols that don't work (especially in tmux).
-    // See: https://github.com/ratatui/ratatui-image/issues/242
-    //
-    // Once tmux has native graphics support (in progress), this can be revisited.
+    // In tmux, images can hang the terminal, so use halfblocks there.
+    // See <https://github.com/ratatui/ratatui-image/issues/242>
     if app.is_images_enabled() {
-        use ratatui_image::picker::{Picker, ProtocolType};
-
         let in_tmux = std::env::var("TMUX").is_ok();
-        let term_program = std::env::var("TERM_PROGRAM").unwrap_or_default();
-
-        let picker = if in_tmux {
+        if in_tmux {
             // tmux passthrough is unreliable and can hang the terminal
             info!("tmux detected, using halfblocks for images");
-            Picker::halfblocks()
-        } else if term_program.contains("iTerm") {
-            info!("iTerm2 detected, using iTerm2 protocol for images");
-            let mut p = Picker::halfblocks();
-            p.set_protocol_type(ProtocolType::Iterm2);
-            p
-        } else if term_program.contains("kitty") || std::env::var("KITTY_WINDOW_ID").is_ok() {
-            info!("Kitty detected, using Kitty protocol for images");
-            let mut p = Picker::halfblocks();
-            p.set_protocol_type(ProtocolType::Kitty);
-            p
+            app.set_image_picker(Picker::halfblocks());
         } else {
-            info!("unknown terminal, using halfblocks for images");
-            Picker::halfblocks()
-        };
-        app.set_image_picker(picker);
+            match spawn_blocking(Picker::from_query_stdio).await? {
+                Ok(picker) => app.set_image_picker(picker),
+                Err(error) => warn!(%error, "inline images disabled: failed to query terminal"),
+            }
+        }
     }
 
     // Stored reader so it can be aborted before launching an external editor (otherwise both
@@ -468,8 +454,7 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
             disable_raw_mode()?;
 
             // editor on blocking thread (edit::edit spawns subprocess + waits)
-            let edit_result =
-                tokio::task::spawn_blocking(move || edit::edit(initial_content)).await?;
+            let edit_result = spawn_blocking(move || edit::edit(initial_content)).await?;
 
             enable_raw_mode()?;
             execute!(

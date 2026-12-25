@@ -388,6 +388,7 @@ fn encode(
                 id,
                 picker.tmux_detected(),
                 compress,
+                false,
             )?)
         }
         None => picker.new_protocol(image, size, Resize::Fit(None))?,
