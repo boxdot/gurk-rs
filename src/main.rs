@@ -150,7 +150,10 @@ pub enum Event {
     Input(KeyEvent),
     Paste(String),
     Message(Box<Content>),
-    Resize { cols: u16, rows: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
     Quit(Option<anyhow::Error>),
     ContactsRequested(DateTime<Utc>),
     ContactsReceived {
