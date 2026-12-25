@@ -32,7 +32,8 @@ use ratatui::{
     Terminal,
     backend::{Backend, ClearType, CrosstermBackend},
 };
-use tokio::{runtime, select};
+use ratatui_image::picker::Picker;
+use tokio::{runtime, select, task::spawn_blocking};
 use tokio_stream::StreamExt;
 use tracing::{debug, error, info, warn};
 use url::Url;
@@ -237,16 +238,22 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
     // times out.
     terminal.clear()?;
 
-    // Detect the terminal graphics protocol; this also reads the reply from stdin, so it must happen
-    // before spawning the event reader. The query blocks for up to 2s, so it runs off the runtime.
+    // Detect the terminal graphics protocol; this also reads the reply from stdin, so it must
+    // happen before spawning the event reader. Blocks for up to 2s.
     //
-    // A terminal that does not answer is not an error: the picker falls back to halfblocks, and
-    // only I/O errors disable images. On such a terminal, ratatui-image (11.1) leaves its query
-    // thread blocked reading stdin, which swallows the first key press.
+    // In tmux, images can hang the terminal, so use halfblocks there.
+    // See <https://github.com/ratatui/ratatui-image/issues/242>
     if app.is_images_enabled() {
-        match tokio::task::spawn_blocking(ratatui_image::picker::Picker::from_query_stdio).await? {
-            Ok(picker) => app.set_image_picker(picker),
-            Err(error) => warn!(%error, "inline images disabled: failed to query terminal"),
+        let in_tmux = std::env::var("TMUX").is_ok();
+        if in_tmux {
+            // tmux passthrough is unreliable and can hang the terminal
+            info!("tmux detected, using halfblocks for images");
+            app.set_image_picker(Picker::halfblocks());
+        } else {
+            match Picker::from_query_stdio() {
+                Ok(picker) => app.set_image_picker(picker),
+                Err(error) => warn!(%error, "inline images disabled: failed to query terminal"),
+            }
         }
     }
 
@@ -447,8 +454,7 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
             disable_raw_mode()?;
 
             // editor on blocking thread (edit::edit spawns subprocess + waits)
-            let edit_result =
-                tokio::task::spawn_blocking(move || edit::edit(initial_content)).await?;
+            let edit_result = spawn_blocking(move || edit::edit(initial_content)).await?;
 
             enable_raw_mode()?;
             execute!(

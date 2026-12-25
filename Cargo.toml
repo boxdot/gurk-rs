@@ -73,7 +73,7 @@ opener = "0.8.2"
 phonenumber = "0.3.6"
 postcard = { version = "1.1.1", features = ["alloc"] }
 ratatui = "0.30.0"
-ratatui-image = { version = "11.1.0", default-features = false, features = [
+ratatui-image = { version = "12.0.0", default-features = false, features = [
     "crossterm",
 ] }
 regex = "1.11.1"
