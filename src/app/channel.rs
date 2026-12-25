@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+
+use presage::model::contacts::Contact;
 use uuid::Uuid;
 
 use crate::event::Event;
@@ -24,6 +27,43 @@ pub(crate) struct ChannelPosition {
     ///
     /// None = newest
     pub(crate) viewport_bottom: Option<u64>,
+}
+
+impl Channel {
+    pub(crate) fn synced_contact(contact: &Contact, existing: Option<&Self>) -> Option<Self> {
+        let uuid = contact.uuid;
+        let name = contact.name.trim();
+        let timer = (contact.expire_timer != 0).then_some(contact.expire_timer);
+        if let Some(channel) = existing {
+            let rename =
+                is_placeholder_name(uuid, &channel.name) && !is_placeholder_name(uuid, name);
+            if !rename {
+                return None;
+            }
+            let mut channel = channel.clone();
+            channel.name = name.to_owned();
+            return Some(channel);
+        }
+        if name.is_empty() || Uuid::parse_str(name) == Ok(uuid) {
+            return None;
+        }
+        Some(Self {
+            expire_timer: timer,
+            ..Self::direct(uuid, name)
+        })
+    }
+
+    fn direct(uuid: Uuid, name: &str) -> Self {
+        Self {
+            id: uuid.into(),
+            name: name.to_owned(),
+            group_data: None,
+            unread_messages: 0,
+            muted: false,
+            typing: TypingSet::new(false),
+            expire_timer: None,
+        }
+    }
 }
 
 impl App {
@@ -250,14 +290,7 @@ impl App {
     pub(super) fn on_profile_name_resolved(&mut self, uuid: Uuid, name: String) {
         self.storage.store_name(uuid, &name);
 
-        let mut cache = self.names_cache.take().unwrap_or_default();
-        if cache
-            .get(&uuid)
-            .is_none_or(|cached| is_placeholder_name(uuid, cached))
-        {
-            cache.insert(uuid, name.clone());
-        }
-        self.names_cache.replace(Some(cache));
+        self.cache_name_if_missing(uuid, &name);
 
         self.channels
             .modify_channel_by_id(&mut *self.storage, ChannelId::User(uuid), |channel| {
@@ -268,6 +301,38 @@ impl App {
                     false
                 }
             });
+    }
+
+    fn cache_name_if_missing(&self, uuid: Uuid, name: &str) {
+        let mut cache = self.names_cache.take().unwrap_or_default();
+        if cache
+            .get(&uuid)
+            .is_none_or(|cached| is_placeholder_name(uuid, cached))
+        {
+            cache.insert(uuid, name.to_owned());
+        }
+        self.names_cache.replace(Some(cache));
+    }
+
+    pub async fn refresh_contacts(&mut self, saved: Option<Vec<Uuid>>) {
+        // Presage can save part of a failed batch without returning any IDs.
+        let saved = saved.map(HashSet::<_>::from_iter);
+        for contact in self.signal_manager.contacts().await {
+            let uuid = contact.uuid;
+            if saved.as_ref().is_some_and(|ids| !ids.contains(&uuid)) {
+                continue;
+            }
+            let name = contact.name.trim();
+            if !name.is_empty() {
+                self.cache_name_if_missing(uuid, name);
+            }
+            if let Some(channel) = Channel::synced_contact(&contact, self.channel(uuid.into())) {
+                self.store_channel(channel);
+            }
+        }
+        if self.select_channel.is_shown {
+            self.select_channel.reload(&*self.storage);
+        }
     }
 
     async fn ensure_users_are_known(
@@ -316,16 +381,7 @@ impl App {
             .is_some();
 
         if !exists {
-            let channel = Channel {
-                id: uuid.into(),
-                name: name.to_string(),
-                group_data: None,
-                unread_messages: 0,
-                muted: false,
-                typing: TypingSet::SingleTyping(None),
-                expire_timer: None,
-            };
-            self.store_channel(channel);
+            self.store_channel(Channel::direct(uuid, name));
         }
 
         channel_id
@@ -517,5 +573,6 @@ impl App {
 
 /// Whether the name is empty, a phone number or the user id itself
 fn is_placeholder_name(uuid: Uuid, name: &str) -> bool {
+    let name = name.trim();
     name.is_empty() || util::is_phone_number(name) || Uuid::parse_str(name) == Ok(uuid)
 }

@@ -5,6 +5,7 @@ pub mod backoff;
 mod channels;
 pub mod command;
 pub mod config;
+pub mod contact_sync;
 pub mod cursor;
 pub mod data;
 #[cfg(feature = "dev")]

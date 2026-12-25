@@ -24,6 +24,11 @@ impl SelectChannel {
     pub fn reset(&mut self, storage: &dyn Storage) {
         self.input.take();
         self.state = Default::default();
+        self.reload(storage);
+    }
+
+    pub fn reload(&mut self, storage: &dyn Storage) {
+        let selected = self.selected_channel_id().copied();
 
         let items = storage.channels().into_iter().map(|channel| ItemData {
             channel_id: channel.id,
@@ -40,7 +45,12 @@ impl SelectChannel {
             (Reverse(last_message_arrived_at), item.name.clone())
         });
 
-        self.filtered_index.clear();
+        self.filter_by_input();
+        self.state.select(selected.and_then(|id| {
+            self.filtered_index
+                .iter()
+                .position(|&i| self.items[i].channel_id == id)
+        }));
     }
 
     pub fn prev(&mut self) {
@@ -82,7 +92,7 @@ impl SelectChannel {
 
     pub fn selected_channel_id(&self) -> Option<&ChannelId> {
         let idx = self.state.selected()?;
-        let item_idx = self.filtered_index[idx];
+        let item_idx = *self.filtered_index.get(idx)?;
         let item = &self.items[item_idx];
         Some(&item.channel_id)
     }

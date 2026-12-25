@@ -1,12 +1,16 @@
 use std::pin::Pin;
-use std::{cell::RefCell, rc::Rc};
+use std::time::Duration;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use async_trait::async_trait;
-use presage::libsignal_service::content::Content;
 use presage::libsignal_service::prelude::AttachmentIdentifier;
 use presage::libsignal_service::sender::AttachmentSpec;
 use presage::model::contacts::Contact;
 use presage::model::groups::Group;
+use presage::model::messages::Received;
 use presage::proto::AttachmentPointer;
 use presage::proto::data_message::Quote;
 use tokio::sync::oneshot;
@@ -23,6 +27,12 @@ use super::{Attachment, GroupMasterKeyBytes, ProfileKeyBytes, ResolvedGroup, Sig
 pub struct SignalManagerMock {
     user_id: Uuid,
     pub sent_messages: Rc<RefCell<Vec<Message>>>,
+    /// Number of started contact requests
+    pub contact_requests: Rc<Cell<usize>>,
+    /// How long a contact request takes
+    pub contact_request_delay: Rc<Cell<Duration>>,
+    /// Whether contact requests fail
+    pub contact_request_fails: Rc<Cell<bool>>,
 }
 
 impl SignalManagerMock {
@@ -30,6 +40,9 @@ impl SignalManagerMock {
         Self {
             user_id: Uuid::nil(),
             sent_messages: Default::default(),
+            contact_requests: Default::default(),
+            contact_request_delay: Default::default(),
+            contact_request_fails: Default::default(),
         }
     }
 }
@@ -147,9 +160,17 @@ impl SignalManager for SignalManagerMock {
         None
     }
 
-    async fn receive_messages(
-        &mut self,
-    ) -> anyhow::Result<Pin<Box<dyn Stream<Item = Box<Content>>>>> {
+    async fn request_contacts(&mut self) -> anyhow::Result<()> {
+        self.contact_requests.set(self.contact_requests.get() + 1);
+        let delay = self.contact_request_delay.get();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        anyhow::ensure!(!self.contact_request_fails.get(), "contact request failed");
+        Ok(())
+    }
+
+    async fn receive_messages(&mut self) -> anyhow::Result<Pin<Box<dyn Stream<Item = Received>>>> {
         Ok(Box::pin(tokio_stream::empty()))
     }
 
@@ -157,6 +178,9 @@ impl SignalManager for SignalManagerMock {
         Box::new(Self {
             user_id: self.user_id,
             sent_messages: self.sent_messages.clone(),
+            contact_requests: self.contact_requests.clone(),
+            contact_request_delay: self.contact_request_delay.clone(),
+            contact_request_fails: self.contact_request_fails.clone(),
         })
     }
 
