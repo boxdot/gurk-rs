@@ -238,8 +238,8 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
     // times out.
     terminal.clear()?;
 
-    // Detect the terminal graphics protocol; this also reads the reply from stdin, so it must happen
-    // before spawning the event reader. The query blocks for up to 2s, so it runs off the runtime.
+    // Detect the terminal graphics protocol; this also reads the reply from stdin, so it must
+    // happen before spawning the event reader. Blocks for up to 2s.
     //
     // In tmux, images can hang the terminal, so use halfblocks there.
     // See <https://github.com/ratatui/ratatui-image/issues/242>
@@ -250,7 +250,7 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
             info!("tmux detected, using halfblocks for images");
             app.set_image_picker(Picker::halfblocks());
         } else {
-            match spawn_blocking(Picker::from_query_stdio).await? {
+            match Picker::from_query_stdio() {
                 Ok(picker) => app.set_image_picker(picker),
                 Err(error) => warn!(%error, "inline images disabled: failed to query terminal"),
             }
