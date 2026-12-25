@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use std::fs;
 use std::io::Write as _;
@@ -19,9 +19,9 @@ use crossterm::{
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use gurk::signal::{LocalPool, SignalManager};
 use gurk::{app::App, config::Config};
 use gurk::{backoff::Backoff, passphrase::Passphrase};
+use gurk::{contact_sync::ContactSync, signal::LocalPool};
 use gurk::{
     onboarding,
     storage::{SqliteStorage, Storage, sync_from_signal},
@@ -33,14 +33,15 @@ use ratatui::{
     Terminal,
     backend::{Backend, ClearType, CrosstermBackend},
 };
-use tokio::{runtime, select};
+use tokio::{
+    runtime, select,
+    time::{self, Instant},
+};
 use tokio_stream::StreamExt;
 use tracing::{debug, error, info, warn};
 use url::Url;
 use uuid::Uuid;
 
-const CONTACT_SYNC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-const CONTACT_SYNC_RETRY: Duration = Duration::from_secs(15 * 60);
 const TARGET_FPS: u64 = 144;
 const RECEIPT_TICK_PERIOD: u64 = 144;
 const FRAME_BUDGET: Duration = Duration::from_millis(1000 / TARGET_FPS);
@@ -152,23 +153,13 @@ pub enum Event {
     Resize { cols: u16, rows: u16 },
     Quit(Option<anyhow::Error>),
     ContactsRequested(DateTime<Utc>),
-    ContactsReceived(Option<Vec<Uuid>>),
+    ContactsReceived {
+        saved: Option<Vec<Uuid>>,
+        /// Whether a retry was scheduled
+        retry: bool,
+    },
     Tick,
     AppEvent(gurk::event::Event),
-}
-
-async fn request_contacts(
-    manager: &dyn SignalManager,
-    next: &std::cell::Cell<tokio::time::Instant>,
-) -> anyhow::Result<()> {
-    tokio::time::sleep_until(next.get()).await;
-    // The stream can disconnect and cancel this request before it completes.
-    next.set(tokio::time::Instant::now() + CONTACT_SYNC_RETRY);
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        manager.clone_boxed().request_contacts(),
-    )
-    .await?
 }
 
 async fn run(
@@ -180,7 +171,7 @@ async fn run(
     fs::create_dir_all(&config.data_dir).context("could not create data dir")?;
     let local_pool = LocalPool::new();
 
-    let mut signal_manager =
+    let (mut signal_manager, linked) =
         signal::ensure_linked_device(relink, local_pool.clone(), &config, &passphrase).await?;
 
     let mut storage: Box<dyn Storage> = {
@@ -201,26 +192,34 @@ async fn run(
         Box::new(sqlite_storage)
     };
 
+    if linked {
+        // the last request was made by the previously linked device
+        let mut metadata = storage.metadata();
+        metadata.contacts_sync_request_at = None;
+        storage.store_metadata(&metadata);
+    }
+
     sync_from_signal(&*signal_manager, &mut *storage).await;
 
     let (mut app, mut app_events) = App::try_new(config, signal_manager.clone_boxed(), storage)?;
     app.populate_names_cache().await;
 
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Event>(100);
-    let elapsed = app
+    let last_contact_sync = app
         .storage
         .metadata()
         .contacts_sync_request_at
-        .filter(|_| !sync_contacts && !relink)
-        .and_then(|at| (Utc::now() - at).to_std().ok())
-        .unwrap_or(CONTACT_SYNC_INTERVAL);
+        .filter(|_| !sync_contacts);
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Event>(100);
     let inner_tx = tx.clone();
     local_pool.spawn(move || async move {
         let mut backoff = Backoff::new();
-        let next = std::cell::Cell::new(tokio::time::Instant::now() + CONTACT_SYNC_INTERVAL.saturating_sub(elapsed));
+        let mut contact_sync = ContactSync::new(last_contact_sync);
+
+        // reconnect loop
         loop {
             let mut messages = if !is_online().await {
-                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                time::sleep(Duration::from_secs(10)).await;
                 continue;
             } else {
                 match signal_manager.receive_messages().await {
@@ -243,32 +242,22 @@ async fn run(
                 }
             };
 
-            // Keep polling Presage while the primary device is being contacted.
-            let request = request_contacts(&*signal_manager, &next);
-            tokio::pin!(request);
+            contact_sync.on_connected();
+
+            // connection loop
             loop {
                 let event = select! {
-                    result = &mut request => {
-                        let delay = if result.is_ok() { CONTACT_SYNC_INTERVAL } else { CONTACT_SYNC_RETRY };
-                        next.set(tokio::time::Instant::now() + delay);
-                        request.set(request_contacts(&*signal_manager, &next));
-                        if result.is_err() {
-                            warn!("failed to request contacts, scheduling retry");
+                    at = contact_sync.next(&*signal_manager) => Event::ContactsRequested(at),
+                    received = messages.next() => match received {
+                        Some(Received::Contacts { saved, .. }) => {
+                            let retry = contact_sync.on_received(saved.is_some());
+                            Event::ContactsReceived { saved, retry }
+                        }
+                        Some(Received::QueueEmpty) => {
+                            contact_sync.on_queue_drained();
                             continue;
                         }
-                        Event::ContactsRequested(Utc::now())
-                    }
-                    received = messages.next() => match received {
                         Some(Received::Content(content)) => Event::Message(content),
-                        Some(Received::Contacts { saved, .. }) => {
-                            if saved.is_none() {
-                                warn!("incomplete contact sync, scheduling retry");
-                                next.set(tokio::time::Instant::now() + CONTACT_SYNC_RETRY);
-                                request.set(request_contacts(&*signal_manager, &next));
-                            }
-                            Event::ContactsReceived(saved)
-                        }
-                        Some(Received::QueueEmpty) => continue,
                         Some(Received::DecryptionError(service_id)) => {
                             error!(?service_id, "Received decryption error");
                             continue;
@@ -286,7 +275,7 @@ async fn run(
 
             let after = backoff.get();
             error!(?after, "messages channel disconnected. trying to reconnect");
-            tokio::time::sleep(after).await;
+            time::sleep(after).await;
         }
     });
 
@@ -350,7 +339,7 @@ async fn run(
     let tick_tx = tx.clone();
     // Tick to trigger receipt sending
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(RECEIPT_BUDGET);
+        let mut interval = time::interval(RECEIPT_BUDGET);
         loop {
             interval.tick().await;
             if tick_tx.send(Event::Tick).await.is_err() {
@@ -373,7 +362,7 @@ async fn run(
                 tokio::spawn(async move {
                     // Redraw message is needed to make sure that we render the skipped frame
                     // if it was the last frame in the rendering budget window.
-                    tokio::time::sleep(budget).await;
+                    time::sleep(budget).await;
                     tx.send(Event::Redraw)
                         .await
                         .expect("logic error: events channel closed");
@@ -479,8 +468,8 @@ async fn run(
                 };
                 break;
             }
-            Some(Event::ContactsReceived(saved)) => {
-                if saved.is_none() {
+            Some(Event::ContactsReceived { saved, retry }) => {
+                if retry {
                     let mut metadata = app.storage.metadata();
                     metadata.contacts_sync_request_at = None;
                     app.storage.store_metadata(&metadata);

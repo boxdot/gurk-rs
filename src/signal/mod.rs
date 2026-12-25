@@ -31,12 +31,14 @@ pub type GroupMasterKeyBytes = [u8; GROUP_MASTER_KEY_LEN];
 pub type GroupIdentifierBytes = [u8; GROUP_IDENTIFIER_LEN];
 
 /// Links a new device if manager fails with `NotYetRegisteredError` or if `relink` is true.
+///
+/// Also returns whether a new device was linked.
 pub async fn ensure_linked_device(
     relink: bool,
     local_pool: LocalPool,
     config: &Config,
     passphrase: &Passphrase,
-) -> anyhow::Result<Box<dyn SignalManager + Send>> {
+) -> anyhow::Result<(Box<dyn SignalManager + Send>, bool)> {
     let path = config.signal_db_path();
     info!(path =% path.display(), "opening signal storage");
     let url = Url::from_file_path(&path)
@@ -53,21 +55,18 @@ pub async fn ensure_linked_device(
         match presage::Manager::load_registered(store.clone()).await {
             Ok(manager) => {
                 // done loading manager from store
-                Ok(Box::new(PresageManager::new(
-                    manager,
-                    config.data_dir.clone(),
-                    local_pool,
-                )))
+                let manager = PresageManager::new(manager, config.data_dir.clone(), local_pool);
+                Ok((Box::new(manager), false))
             }
             Err(presage::Error::NotYetRegisteredError) => {
-                relink_device(local_pool, config, store).await
+                Ok((relink_device(local_pool, config, store).await?, true))
             }
             Err(error) => Err(error).context(
                 "error loading manager. Try again later or run with --relink to force relink",
             ),
         }
     } else {
-        relink_device(local_pool, config, store).await
+        Ok((relink_device(local_pool, config, store).await?, true))
     }
 }
 
