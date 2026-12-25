@@ -504,12 +504,11 @@ pub(crate) mod tests {
         let user = User {
             display_name: "Tyler Durden".to_string(),
         };
-        let (mut app, events) = App::try_new(
-            Config::with_user(user),
-            Box::new(signal_manager),
-            Box::new(storage),
-        )
-        .unwrap();
+        let mut config = Config::with_user(user);
+        // don't send real desktop notifications from tests
+        config.notifications.enabled = false;
+        let (mut app, events) =
+            App::try_new(config, Box::new(signal_manager), Box::new(storage)).unwrap();
         app.channels.state.select(Some(0));
 
         (app, events, sent_messages)
@@ -689,6 +688,49 @@ pub(crate) mod tests {
         assert!(reactions.is_empty());
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_handle_reaction_requires_emoji() {
+        let (mut app, _events, _sent_messages) = test_app().await;
+        let channel_id = app.channels().first().unwrap().id;
+        let arrived_at = app.storage.messages_tail(channel_id, 1)[0].arrived_at;
+        let sender = Uuid::new_v4();
+
+        for not_emoji in ["", "a", "] fake [", "\u{1F44D}\u{1F44D}"] {
+            let handled = app
+                .handle_reaction(
+                    channel_id,
+                    arrived_at,
+                    sender,
+                    not_emoji.to_string(),
+                    HandleReactionOptions::new(),
+                )
+                .await;
+            assert_eq!(handled, None, "{not_emoji:?}");
+        }
+        let message = app
+            .storage
+            .message(MessageId::new(channel_id, arrived_at))
+            .unwrap();
+        assert!(message.reactions.is_empty());
+
+        for emoji in ["\u{1F44D}", "\u{1F44D}\u{1F3FD}", "\u{2764}\u{FE0F}"] {
+            app.handle_reaction(
+                channel_id,
+                arrived_at,
+                sender,
+                emoji.to_string(),
+                HandleReactionOptions::new(),
+            )
+            .await
+            .unwrap();
+            let message = app
+                .storage
+                .message(MessageId::new(channel_id, arrived_at))
+                .unwrap();
+            assert_eq!(message.reactions, [(sender, emoji.to_string())]);
+        }
+    }
+
     #[test]
     fn test_to_emoji() {
         assert_eq!(to_emoji("\u{1F680}"), Some("\u{1F680}"));
@@ -737,6 +779,47 @@ pub(crate) mod tests {
             specs[2].0.file_name,
             Some(format!("screenshot-{at_str}.png"))
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_message_does_not_replace_other_authors_message() {
+        use presage::libsignal_service::content::{Content, ContentBody, Metadata};
+        use presage::libsignal_service::protocol::{DeviceId, ServiceId};
+        use presage::proto::DataMessage;
+
+        let (mut app, _events, _sent_messages) = test_app().await;
+        let channel_id = app.channels().first().unwrap().id;
+        let ChannelId::User(contact) = channel_id else {
+            panic!("test channel is a user channel");
+        };
+        // the fixture's message at 0 is from the user
+        let now = chrono::Utc::now();
+        let content = Content {
+            metadata: Metadata {
+                sender: ServiceId::Aci(contact.into()),
+                destination: ServiceId::Aci(app.user_id.into()),
+                sender_device: DeviceId::new(1).unwrap(),
+                pni_verified: None,
+                client_timestamp: now,
+                server_timestamp: now,
+                needs_receipt: false,
+                unidentified_sender: false,
+                was_plaintext: false,
+                server_guid: None,
+            },
+            body: ContentBody::DataMessage(DataMessage {
+                body: Some("replaced".to_string()),
+                timestamp: Some(0),
+                profile_key: Some(vec![0; 32]),
+                ..Default::default()
+            }),
+        };
+
+        app.on_message(Box::new(content)).await.unwrap();
+
+        let message = app.storage.message(MessageId::new(channel_id, 0)).unwrap();
+        assert_eq!(message.from_id, app.user_id);
+        assert_eq!(message.message.as_deref(), Some("First message"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
